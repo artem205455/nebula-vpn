@@ -1,0 +1,44 @@
+name: Nebula CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  server:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm --prefix server test
+      - run: bash -n server/install.sh && bash -n server/manage.sh
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          arch: 'win64_msvc2022_64'
+          cache: true
+      - name: Build and verify upstream dependencies
+        shell: pwsh
+        run: ./scripts/fetch-wireguard.ps1
+      - name: Compile and run tests
+        shell: pwsh
+        run: ./scripts/build-windows.ps1
+      - name: Package installer
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          if ($LASTEXITCODE) { throw "Inno Setup install failed" }
+          & "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" installer/NebulaVPN.iss
+          if ($LASTEXITCODE) { throw "Installer compilation failed" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NebulaVPN-Setup-x64
+          path: artifacts/NebulaVPN-Setup-x64.exe
+          if-no-files-found: error

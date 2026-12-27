@@ -1,0 +1,9 @@
+build/
+dist/
+vendor/
+*.conf
+*.dpapi
+*.key
+*.psk
+.env
+node_modules/
