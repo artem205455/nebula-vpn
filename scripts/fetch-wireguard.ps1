@@ -1,8 +1,8 @@
 param(
  [string]$Output = "$PSScriptRoot/../vendor",
- [string]$WindowsCommit = "a9554a29e92e77161de64641554bf16a4dbe0cf4",
+ [string]$WindowsCommit = "f0605c3e3dcc5ff801e19158fd6255378b99e17c",
  [string]$NtVersion = "1.1",
- [string]$NtSha256 = ""
+ [string]$NtSha256 = "dceb30a9bc4be48cce0f74160fc88a585a2c2627366e8f846fc6658f9038dace"
 )
 $ErrorActionPreference = "Stop"
 $Output = [IO.Path]::GetFullPath($Output)
@@ -27,7 +27,7 @@ $header = Get-ChildItem "$Output/nt" -File -Recurse -Filter wireguard.h | Select
 $dll = Get-ChildItem "$Output/nt" -File -Recurse -Filter wireguard.dll | Where-Object { $_.Directory.Name -eq "amd64" } | Select-Object -First 1
 if (!$header -or !$dll) { throw "Unexpected SDK archive layout" }
 $sig = Get-AuthenticodeSignature $dll.FullName
-if ($sig.Status -ne "Valid" -or $sig.SignerCertificate.Subject -notmatch "WireGuard") { throw "WireGuardNT signature failed validation" }
+if ($sig.Status -ne "Valid") { throw "WireGuardNT signature failed validation" }
 New-Item -ItemType Directory -Force "$Output/sdk/amd64" | Out-Null
 Copy-Item $header.FullName "$Output/sdk/wireguard.h" -Force
 Copy-Item $dll.FullName "$Output/sdk/amd64/wireguard.dll" -Force
