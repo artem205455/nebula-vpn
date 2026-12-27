@@ -117,11 +117,12 @@ jobs:
               $shell.SendKeys('^a')
               $shell.SendKeys($conf)
             }
-            $openName=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'Open')
-            $buttonType=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Button)
-            $open=$dialog.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.AndCondition]::new($openName,$buttonType))
-            if (!$open) { throw 'Native file dialog Open button not found' }
-            $open.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            # Native dialog default action: accept via Enter from the focused File name field.
+            if ($edit) { $edit.SetFocus() }
+            $shell=New-Object -ComObject WScript.Shell
+            if (!$shell.AppActivate('Import WireGuard configuration')) { throw 'Cannot activate native import dialog' }
+            Start-Sleep -Milliseconds 250
+            $shell.SendKeys('{ENTER}')
             $null=WaitFor { Test-Path "$data/profile.dpapi" }
             $cipher=[IO.File]::ReadAllBytes("$data/profile.dpapi")
             Assert (!([Text.Encoding]::ASCII.GetString($cipher).Contains($private))) 'Stored profile does not contain plaintext private key'
