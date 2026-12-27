@@ -14,6 +14,34 @@ if (!(Test-Path $src)) {
 }
 git -C $src checkout --detach $WindowsCommit
 if ($LASTEXITCODE) { throw "Cannot checkout pinned upstream source" }
+# The upstream full build also compiles the GUI and wg.exe. For the
+# embeddable DLL only, prepare the exact Go and LLVM distributions from
+# the pinned upstream build.bat, including their upstream SHA-256 values.
+$deps = Join-Path $src ".deps"
+New-Item -ItemType Directory -Force $deps | Out-Null
+$rootBuild = Get-Content "$src/build.bat" -Raw
+foreach ($package in @("go.zip","llvm-mingw-ucrt.zip")) {
+ $pattern = '(?im)^\s*call :download ' + [regex]::Escape($package) + '\s+(\S+)\s+([a-f0-9]{64})'
+ $match = [regex]::Match($rootBuild,$pattern)
+ if (!$match.Success) { throw "Pinned upstream dependency definition missing: $package" }
+ $archive = Join-Path $Output $package
+ & curl.exe --fail --location --retry 5 --retry-delay 3 --retry-all-errors $match.Groups[1].Value --output $archive
+ if ($LASTEXITCODE) { throw "Toolchain download failed: $package" }
+ if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $match.Groups[2].Value) { throw "Toolchain digest mismatch: $package" }
+ if ($package -eq "go.zip") {
+  & tar.exe -xf $archive -C $deps
+ } else {
+  & tar.exe -xf $archive -C $deps --strip-components 1
+ }
+ if ($LASTEXITCODE) { throw "Toolchain extraction failed: $package" }
+}
+if (!(Test-Path "$deps/go/bin/go.exe") -or !(Test-Path "$deps/bin/x86_64-w64-mingw32-gcc.exe")) { throw "Unexpected toolchain layout" }
+New-Item -ItemType File -Force "$deps/prepared" | Out-Null
+# Keep upstream compilation and overlay flags; build only amd64.
+$embedBuild = "$src/embeddable-dll-service/build.bat"
+$embedText = Get-Content $embedBuild -Raw
+$embedText = $embedText -replace '(?im)^\s*call :build_plat (x86|arm64)\s+[^\r\n]*\r?\n',''
+Set-Content $embedBuild $embedText -Encoding ascii
 Push-Location "$src/embeddable-dll-service"
 try {
  cmd /c build.bat
