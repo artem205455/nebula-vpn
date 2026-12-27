@@ -96,33 +96,20 @@ jobs:
             $root=[Windows.Automation.AutomationElement]::RootElement
             $cond=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'Import WireGuard configuration')
             $dialog=WaitFor { $root.FindFirst([Windows.Automation.TreeScope]::Descendants,$cond) } 20
-            # Native file name container is a ComboBox (1148); target its editable descendant.
-            $editCond=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Edit)
-            $nameCond=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,'1148')
-            $container=$dialog.FindFirst([Windows.Automation.TreeScope]::Descendants,$nameCond)
-            $edit=$null
-            if ($container) { $edit=$container.FindFirst([Windows.Automation.TreeScope]::Descendants,$editCond) }
-            if (!$edit) {
-              $id=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,'1001')
-              $edit=$dialog.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.AndCondition]::new($id,$editCond))
-            }
-            if ($edit -and ($edit.GetSupportedPatterns().Id -contains [Windows.Automation.ValuePattern]::Pattern.Id)) {
-              $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($conf)
-            } else {
-              # Focus the real native File name box and type into it (Alt+N standard dialog accelerator).
-              $shell=New-Object -ComObject WScript.Shell
-              if (!$shell.AppActivate('Import WireGuard configuration')) { throw 'Cannot activate native import dialog' }
-              $shell.SendKeys('%n')
-              Start-Sleep -Milliseconds 300
-              $shell.SendKeys('^a')
-              $shell.SendKeys($conf)
-            }
-            # Native dialog default action: accept via Enter from the focused File name field.
-            if ($edit) { $edit.SetFocus() }
+            # Use real Windows file dialog keyboard input, not a programmatic profile import.
+            $els=$dialog.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
+            foreach ($el in $els) { Write-Host ("UI: " + $el.Current.ControlType.ProgrammaticName + " id=" + $el.Current.AutomationId + " name=" + $el.Current.Name) }
             $shell=New-Object -ComObject WScript.Shell
             if (!$shell.AppActivate('Import WireGuard configuration')) { throw 'Cannot activate native import dialog' }
-            Start-Sleep -Milliseconds 250
+            Start-Sleep -Milliseconds 400
+            $shell.SendKeys('%n')
+            Start-Sleep -Milliseconds 300
+            $shell.SendKeys('^a')
+            $shell.SendKeys($conf)
+            Start-Sleep -Milliseconds 400
             $shell.SendKeys('{ENTER}')
+            Start-Sleep -Seconds 2
+            Screenshot 'after-import'
             $null=WaitFor { Test-Path "$data/profile.dpapi" }
             $cipher=[IO.File]::ReadAllBytes("$data/profile.dpapi")
             Assert (!([Text.Encoding]::ASCII.GetString($cipher).Contains($private))) 'Stored profile does not contain plaintext private key'
