@@ -16,7 +16,7 @@ foreach(f "${WG_SDK}/wireguard.h" "${WG_SDK}/amd64/wireguard.dll" "${WG_TUNNEL_D
   endif()
 endforeach()
 qt_add_executable(NebulaVPN WIN32 main.cpp backend.cpp backend.h profile.cpp profile.h app.rc)
-qt_add_resources(NebulaVPN "nebula_art" PREFIX "/nebula" BASE "assets" FILES "assets/planet.png")
+qt_add_resources(NebulaVPN "nebula_art" PREFIX "/nebula" BASE "assets" FILES "assets/planet.png" "assets/Manrope_400Regular.ttf" "assets/Manrope_700Bold.ttf" "assets/Manrope-OFL.txt")
 target_include_directories(NebulaVPN PRIVATE "${WG_SDK}")
 target_compile_definitions(NebulaVPN PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(NebulaVPN PRIVATE Qt6::Widgets Qt6::Network unofficial-sodium::sodium crypt32 advapi32 ws2_32 shell32 ole32 uuid)

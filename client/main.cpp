@@ -5,6 +5,8 @@
 #include <QtWidgets>
 #include <QtNetwork>
 #include <QPainterPath>
+#include <QRawFont>
+#include <QFontDatabase>
 #include <cmath>
 
 namespace {
@@ -197,7 +199,7 @@ public:
         setWindowTitle("Nebula VPN");setMinimumSize(390,610);resize(420,660);
         setStyleSheet(R"(
             QWidget#window{background:#070b14;color:#edf2f9;}
-            QWidget{font-family:'Segoe UI';font-size:14px;color:#e8eef6;}
+            QWidget{font-family:'Manrope';font-size:14px;color:#e8eef6;}
             QLabel{background:transparent;}
             QLabel#brand{font-size:17px;font-weight:650;color:#dce6f4;}
             QLabel#status{font-size:18px;font-weight:600;}
@@ -284,7 +286,12 @@ int main(int argc,char **argv){
     const bool preview=args&&n==3&&QString::fromWCharArray(args[1])=="--preview";
     const QString output=preview?QString::fromWCharArray(args[2]):QString();
     if(args)LocalFree(args);
-    QApplication app(argc,argv);app.setApplicationName("Nebula VPN");app.setFont(QFont("Segoe UI",10));
+    QApplication app(argc,argv);app.setApplicationName("Nebula VPN");
+    const int regular=QFontDatabase::addApplicationFont(":/nebula/Manrope_400Regular.ttf");
+    const int bold=QFontDatabase::addApplicationFont(":/nebula/Manrope_700Bold.ttf");
+    if(regular<0||bold<0){if(preview)return 2;}
+    app.setFont(QFont(regular>=0?"Manrope":"Segoe UI",10));
+    if(preview){const auto font=QRawFont::fromFont(app.font());if(!font.isValid()||!font.supportsCharacter(QChar('N'))||!font.supportsCharacter(QChar('0')))return 3;}
     if(!preview){const auto error=Backend::initialize();if(!error.isEmpty()){QMessageBox::critical(nullptr,"Nebula VPN",error);return 1;}}
     Window w(preview);w.show();
     if(preview){QTimer::singleShot(150,&w,[&]{app.exit(w.screenshot(output)?0:1);});}

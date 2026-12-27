@@ -33,7 +33,7 @@ jobs:
       - name: Render and smoke-test the desktop UI
         shell: pwsh
         run: |
-          $env:QT_QPA_PLATFORM = "offscreen"
+          $env:QT_QPA_PLATFORM = "windows"
           $qtBin = Split-Path (Get-Command windeployqt.exe).Source
           $env:QT_PLUGIN_PATH = Join-Path (Split-Path $qtBin) "plugins"
           $output = Join-Path $PWD "preview"
