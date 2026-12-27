@@ -30,6 +30,20 @@ jobs:
       - name: Compile and run tests
         shell: pwsh
         run: ./scripts/build-windows.ps1
+      - name: Render and smoke-test the desktop UI
+        shell: pwsh
+        run: |
+          $env:QT_QPA_PLATFORM = "offscreen"
+          $qtBin = Split-Path (Get-Command windeployqt.exe).Source
+          $env:QT_PLUGIN_PATH = Join-Path (Split-Path $qtBin) "plugins"
+          $output = Join-Path $PWD "preview"
+          $p = Start-Process -FilePath "$PWD/dist/NebulaVPN.exe" -ArgumentList @("--preview", ('"' + $output + '"')) -Wait -PassThru
+          if ($p.ExitCode -ne 0 -or !(Test-Path "$output/home.png") -or !(Test-Path "$output/settings.png")) { throw "UI smoke test failed" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: NebulaVPN-UI-preview
+          path: preview/*.png
+          if-no-files-found: error
       - name: Package installer
         shell: pwsh
         run: |
