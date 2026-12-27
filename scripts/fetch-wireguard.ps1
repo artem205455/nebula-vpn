@@ -42,6 +42,8 @@ $embedBuild = "$src/embeddable-dll-service/build.bat"
 $embedText = Get-Content $embedBuild -Raw
 $embedText = $embedText -replace '(?im)^\s*call :build_plat (x86|arm64)\s+[^\r\n]*\r?\n',''
 Set-Content $embedBuild $embedText -Encoding ascii
+$env:GOPROXY = "https://proxy.golang.org,direct"
+$env:GOSUMDB = "sum.golang.org"
 Push-Location "$src/embeddable-dll-service"
 try {
  cmd /c build.bat
