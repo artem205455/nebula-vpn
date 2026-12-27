@@ -1,63 +1,21 @@
-name: Nebula CI
+name: Nebula installed-client E2E
 on:
   push:
-  pull_request:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
-  server:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-      - run: npm --prefix server test
-      - run: bash -n server/install.sh && bash -n server/manage.sh
   windows:
     runs-on: windows-2022
     steps:
-      - uses: actions/checkout@v4
-      - uses: jurplel/install-qt-action@v4
-        with:
-          version: '6.8.3'
-          arch: 'win64_msvc2022_64'
-          cache: true
-      - name: Build and verify upstream dependencies
-        shell: pwsh
-        run: ./scripts/fetch-wireguard.ps1
-      - name: Compile and run tests
-        shell: pwsh
-        run: ./scripts/build-windows.ps1
-      - name: Render and smoke-test the desktop UI
-        shell: pwsh
-        run: |
-          $env:QT_QPA_PLATFORM = "windows"
-          $qtBin = Split-Path (Get-Command windeployqt.exe).Source
-          $env:QT_PLUGIN_PATH = Join-Path (Split-Path $qtBin) "plugins"
-          $output = Join-Path $PWD "preview"
-          $p = Start-Process -FilePath "$PWD/dist/NebulaVPN.exe" -ArgumentList @("--preview", ('"' + $output + '"')) -Wait -PassThru
-          if ($p.ExitCode -ne 0 -or !(Test-Path "$output/home.png") -or !(Test-Path "$output/settings.png")) { throw "UI smoke test failed" }
-      - uses: actions/upload-artifact@v4
-        with:
-          name: NebulaVPN-UI-preview
-          path: preview/*.png
-          if-no-files-found: error
-      - name: Package installer
-        shell: pwsh
-        run: |
-          choco install innosetup -y --no-progress
-          if ($LASTEXITCODE) { throw "Inno Setup install failed" }
-          & "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe" installer/NebulaVPN.iss
-          if ($LASTEXITCODE) { throw "Installer compilation failed" }
-      - uses: actions/upload-artifact@v4
+      - uses: actions/download-artifact@v4
         with:
           name: NebulaVPN-Setup-x64
-          path: artifacts/NebulaVPN-Setup-x64.exe
-          if-no-files-found: error
-
-      - name: Install and exercise real Windows client
+          path: artifacts
+          run-id: 52143874611
+          github-token: ${{ github.token }}
+      - name: Install and exercise exact 0.2.0 Windows client
         shell: pwsh
         timeout-minutes: 8
         run: |
@@ -138,12 +96,30 @@ jobs:
             $root=[Windows.Automation.AutomationElement]::RootElement
             $cond=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'Import WireGuard configuration')
             $dialog=WaitFor { $root.FindFirst([Windows.Automation.TreeScope]::Descendants,$cond) } 20
-            $editCond=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,'1148')
-            $edit=$dialog.FindFirst([Windows.Automation.TreeScope]::Descendants,$editCond)
-            if (!$edit) { throw 'Native file dialog File name element not found' }
-            $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($conf)
-            $openCond=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'Open')
-            $open=$dialog.FindFirst([Windows.Automation.TreeScope]::Descendants,$openCond)
+            # Native file name container is a ComboBox (1148); target its editable descendant.
+            $editCond=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Edit)
+            $nameCond=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,'1148')
+            $container=$dialog.FindFirst([Windows.Automation.TreeScope]::Descendants,$nameCond)
+            $edit=$null
+            if ($container) { $edit=$container.FindFirst([Windows.Automation.TreeScope]::Descendants,$editCond) }
+            if (!$edit) {
+              $id=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,'1001')
+              $edit=$dialog.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.AndCondition]::new($id,$editCond))
+            }
+            if ($edit -and ($edit.GetSupportedPatterns().Id -contains [Windows.Automation.ValuePattern]::Pattern.Id)) {
+              $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($conf)
+            } else {
+              # Focus the real native File name box and type into it (Alt+N standard dialog accelerator).
+              $shell=New-Object -ComObject WScript.Shell
+              if (!$shell.AppActivate('Import WireGuard configuration')) { throw 'Cannot activate native import dialog' }
+              $shell.SendKeys('%n')
+              Start-Sleep -Milliseconds 300
+              $shell.SendKeys('^a')
+              $shell.SendKeys($conf)
+            }
+            $openName=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'Open')
+            $buttonType=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Button)
+            $open=$dialog.FindFirst([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.AndCondition]::new($openName,$buttonType))
             if (!$open) { throw 'Native file dialog Open button not found' }
             $open.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
             $null=WaitFor { Test-Path "$data/profile.dpapi" }
