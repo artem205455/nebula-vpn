@@ -1,7 +1,8 @@
 #include <winsock2.h>
 #include <windows.h>
 #include <ws2ipdef.h>
-#include <netioapi.h>
+#include <winternl.h>
+#include <iphlpapi.h>
 #include <wincrypt.h>
 #include <sddl.h>
 #include <shlobj.h>
