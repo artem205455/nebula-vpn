@@ -96,18 +96,40 @@ jobs:
             $root=[Windows.Automation.AutomationElement]::RootElement
             $cond=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'Import WireGuard configuration')
             $dialog=WaitFor { $root.FindFirst([Windows.Automation.TreeScope]::Descendants,$cond) } 20
-            # Use real Windows file dialog keyboard input, not a programmatic profile import.
-            $els=$dialog.FindAll([Windows.Automation.TreeScope]::Descendants,[Windows.Automation.Condition]::TrueCondition)
-            foreach ($el in $els) { Write-Host ("UI: " + $el.Current.ControlType.ProgrammaticName + " id=" + $el.Current.AutomationId + " name=" + $el.Current.Name) }
-            $shell=New-Object -ComObject WScript.Shell
-            if (!$shell.AppActivate('Import WireGuard configuration')) { throw 'Cannot activate native import dialog' }
-            Start-Sleep -Milliseconds 400
-            $shell.SendKeys('%n')
-            Start-Sleep -Milliseconds 300
-            $shell.SendKeys('^a')
-            $shell.SendKeys($conf)
-            Start-Sleep -Milliseconds 400
-            $shell.SendKeys('{ENTER}')
+            # Native HWND controls on CI expose only Pane through UIA. Use Win32 messages
+            # to the actual dialog's Edit descendant and OK button (not app test hooks).
+            Add-Type @"
+          using System;
+          using System.Text;
+          using System.Runtime.InteropServices;
+          public static class NativeDialog {
+              public delegate bool EnumProc(IntPtr hwnd, IntPtr param);
+              [DllImport("user32.dll")] public static extern bool EnumChildWindows(IntPtr hwnd, EnumProc cb, IntPtr param);
+              [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern int GetClassName(IntPtr hwnd, StringBuilder cls, int size);
+              [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr hwnd);
+              [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr hwnd, uint msg, IntPtr wp, string text);
+              [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr wp, IntPtr lp);
+              [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
+              public static bool Fill(IntPtr dlg, string file) {
+                  IntPtr edit=IntPtr.Zero, fallback=IntPtr.Zero;
+                  EnumChildWindows(dlg, (h,p) => {
+                      var name=new StringBuilder(128);
+                      GetClassName(h,name,name.Capacity);
+                      if (name.ToString()=="Edit") {
+                          if (GetDlgCtrlID(h)==1148) edit=h;
+                          else if (fallback==IntPtr.Zero) fallback=h;
+                      }
+                      return true;
+                  },IntPtr.Zero);
+                  if(edit==IntPtr.Zero) edit=fallback;
+                  if(edit==IntPtr.Zero) return false;
+                  if(SendMessage(edit,0x000C,IntPtr.Zero,file)==IntPtr.Zero) return false;
+                  IntPtr ok=GetDlgItem(dlg,1);
+                  return ok!=IntPtr.Zero && PostMessage(ok,0x00F5,IntPtr.Zero,IntPtr.Zero);
+              }
+          }
+          "@
+            Assert ([NativeDialog]::Fill([IntPtr]$dialog.Current.NativeWindowHandle,$conf)) 'Native File name and Open controls accept input'
             Start-Sleep -Seconds 2
             Screenshot 'after-import'
             $null=WaitFor { Test-Path "$data/profile.dpapi" }
