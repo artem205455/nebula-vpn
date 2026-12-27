@@ -56,3 +56,152 @@ jobs:
           name: NebulaVPN-Setup-x64
           path: artifacts/NebulaVPN-Setup-x64.exe
           if-no-files-found: error
+
+      - name: Install and exercise real Windows client
+        shell: pwsh
+        timeout-minutes: 8
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Drawing
+          $report = Join-Path $PWD 'e2e'
+          New-Item -ItemType Directory -Force $report | Out-Null
+          Start-Transcript -Path "$report/results.txt"
+          $exe = Join-Path $env:ProgramFiles 'Nebula VPN\NebulaVPN.exe'
+          $svc = 'WireGuardTunnel$Nebula'
+          $data = Join-Path $env:ProgramData 'NebulaVPN'
+          $conf = Join-Path $env:TEMP 'nebula-ci.conf'
+          $installer = Join-Path $PWD 'artifacts\NebulaVPN-Setup-x64.exe'
+          function Assert([bool]$ok,[string]$message) { if (!$ok) { throw $message }; Write-Host "PASS: $message" }
+          function WaitFor([scriptblock]$condition,[int]$seconds=25) {
+            $end=(Get-Date).AddSeconds($seconds)
+            do { $r=& $condition; if ($r) { return $r }; Start-Sleep -Milliseconds 400 } while ((Get-Date) -lt $end)
+            throw 'Timed out awaiting Windows state'
+          }
+          function Window {
+            $script:p.Refresh()
+            if ($script:p.MainWindowHandle -ne 0) { return [Windows.Automation.AutomationElement]::FromHandle($script:p.MainWindowHandle) }
+          }
+          function Find([string]$name) {
+            $root=Window
+            if (!$root) { return $null }
+            $cond=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,$name)
+            $root.FindFirst([Windows.Automation.TreeScope]::Descendants,$cond)
+          }
+          function Click([string]$name) {
+            $el=WaitFor { Find $name }
+            $el.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+          }
+          function Screenshot([string]$name) {
+            $root=Window
+            $r=$root.Current.BoundingRectangle
+            if ($r.Width -le 0 -or $r.Height -le 0) { throw 'No visible window' }
+            $bitmap=[Drawing.Bitmap]::new([int]$r.Width,[int]$r.Height)
+            $g=[Drawing.Graphics]::FromImage($bitmap)
+            try {
+              $g.CopyFromScreen([int]$r.X,[int]$r.Y,0,0,$bitmap.Size)
+              $bitmap.Save("$report/$name.png",[Drawing.Imaging.ImageFormat]::Png)
+            } finally { $g.Dispose(); $bitmap.Dispose() }
+          }
+          function NewKey {
+            $bytes=New-Object byte[] 32
+            [Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+            [Convert]::ToBase64String($bytes)
+          }
+          try {
+            Assert (!(Test-Path $exe) -and !(Test-Path $data)) 'Fresh Windows runner'
+            $setup=Start-Process $installer -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -PassThru -Wait
+            Assert ($setup.ExitCode -eq 0 -and (Test-Path $exe)) 'Installer executed successfully'
+            Assert ((Get-AuthenticodeSignature (Join-Path (Split-Path $exe) 'wireguard.dll')).Status -eq 'Valid') 'WireGuardNT signature valid'
+            # Use an isolated, unregistered test profile and RFC 5737 documentation routes.
+            # No real VPN connection or egress is claimed by this test.
+            $private=NewKey
+            $peer=NewKey
+            @"
+          [Interface]
+          PrivateKey = $private
+          Address = 192.0.2.2/32
+          MTU = 1340
+          [Peer]
+          PublicKey = $peer
+          Endpoint = 198.51.100.10:20021
+          AllowedIPs = 203.0.113.1/32
+          PersistentKeepalive = 0
+          "@ | Set-Content -Path $conf -Encoding utf8NoBOM
+            $script:p=Start-Process $exe -PassThru
+            $null=WaitFor { Window } 45
+            $null=WaitFor { Find 'Connect VPN' }
+            Screenshot 'installed-home'
+            Click 'Settings'
+            $null=WaitFor { Find 'Import .conf' }
+            Screenshot 'installed-settings'
+            Click 'Import .conf'
+            $root=[Windows.Automation.AutomationElement]::RootElement
+            $cond=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'Import WireGuard configuration')
+            $dialog=WaitFor { $root.FindFirst([Windows.Automation.TreeScope]::Descendants,$cond) } 20
+            $editCond=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::AutomationIdProperty,'1148')
+            $edit=$dialog.FindFirst([Windows.Automation.TreeScope]::Descendants,$editCond)
+            if (!$edit) { throw 'Native file dialog File name element not found' }
+            $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($conf)
+            $openCond=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::NameProperty,'Open')
+            $open=$dialog.FindFirst([Windows.Automation.TreeScope]::Descendants,$openCond)
+            if (!$open) { throw 'Native file dialog Open button not found' }
+            $open.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()
+            $null=WaitFor { Test-Path "$data/profile.dpapi" }
+            $cipher=[IO.File]::ReadAllBytes("$data/profile.dpapi")
+            Assert (!([Text.Encoding]::ASCII.GetString($cipher).Contains($private))) 'Stored profile does not contain plaintext private key'
+            Add-Type -AssemblyName System.Security
+            $plain=[Security.Cryptography.ProtectedData]::Unprotect($cipher,$null,[Security.Cryptography.DataProtectionScope]::LocalMachine)
+            $profile=[Text.Encoding]::UTF8.GetString($plain) | ConvertFrom-Json
+            Assert ($profile.privateKey -eq $private -and $profile.mtu -eq '1340' -and !$profile.full) 'Windows DPAPI decrypts exact imported profile and MTU'
+            [Array]::Clear($plain,0,$plain.Length)
+            Remove-Item $conf -Force
+            $script:p.CloseMainWindow() | Out-Null
+            if (!$script:p.WaitForExit(10000)) { throw 'App did not exit' }
+            $script:p=Start-Process $exe -PassThru
+            $null=WaitFor { Window }
+            Click 'Settings'
+            $null=WaitFor { Find 'Configuration saved · encrypted locally' }
+            Screenshot 'profile-after-restart'
+            Click 'Back'
+            $null=WaitFor { Find 'Connect VPN' }
+            # Real WireGuardNT service and split route; intentionally no default route on hosted CI.
+            $before=@(Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Select-Object -ExpandProperty InterfaceIndex | Sort-Object)
+            for ($i=0;$i -lt 2;$i++) {
+              Click 'Connect VPN'
+              $null=WaitFor { (Get-Service -Name $svc -ErrorAction SilentlyContinue).Status -eq 'Running' } 30
+              $null=WaitFor { Get-NetRoute -DestinationPrefix '203.0.113.1/32' -ErrorAction SilentlyContinue | Where-Object InterfaceAlias -eq 'Nebula' }
+              $after=@(Get-NetRoute -DestinationPrefix '0.0.0.0/0' | Select-Object -ExpandProperty InterfaceIndex | Sort-Object)
+              Assert (($before -join ',') -eq ($after -join ',')) 'Split tunnel preserves default IPv4 route'
+              Assert ((Get-NetIPInterface -InterfaceAlias Nebula -AddressFamily IPv4).NlMtu -eq 1340) 'Real VPN adapter MTU 1340'
+              $script:p.Refresh()
+              Write-Host ('Client working set MiB: ' + [math]::Round($script:p.WorkingSet64/1MB,2))
+              $cpu=$script:p.TotalProcessorTime.TotalSeconds
+              Start-Sleep -Seconds 5
+              $script:p.Refresh()
+              Write-Host ('Client average CPU percent (one logical core basis): ' + [math]::Round(($script:p.TotalProcessorTime.TotalSeconds-$cpu)/5*100,2))
+              Screenshot "split-service-$i"
+              Click 'Disconnect VPN'
+              $null=WaitFor { !(Get-Service -Name $svc -ErrorAction SilentlyContinue) }
+              Assert (!(Get-NetRoute -DestinationPrefix '203.0.113.1/32' -ErrorAction SilentlyContinue | Where-Object InterfaceAlias -eq 'Nebula')) 'Disconnect removed service and split route'
+            }
+            $script:p.CloseMainWindow() | Out-Null
+            if (!$script:p.WaitForExit(10000)) { throw 'App did not exit' }
+            $uninstaller=Join-Path (Split-Path $exe) 'unins000.exe'
+            $u=Start-Process $uninstaller -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART' -PassThru -Wait
+            Assert ($u.ExitCode -eq 0 -and !(Test-Path $exe) -and !(Get-Service -Name $svc -ErrorAction SilentlyContinue)) 'Uninstall removes client and service'
+            Write-Host 'Real handshake, VPS egress, end-to-end DNS/IPv4/IPv6 leaks, Kill Switch and throughput NOT TESTED: no registered test peer or isolated full-tunnel runner.'
+          } finally {
+            if ($script:p -and !$script:p.HasExited) { Stop-Process -Id $script:p.Id -Force -ErrorAction SilentlyContinue }
+            if (Test-Path $exe) { Start-Process $exe -ArgumentList '/stop' -Wait }
+            if (Test-Path $conf) { Remove-Item $conf -Force }
+            if (Test-Path $data) { Remove-Item $data -Recurse -Force -ErrorAction SilentlyContinue }
+            Stop-Transcript
+          }
+
+      - name: Upload Windows E2E evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: NebulaVPN-E2E-evidence
+          path: e2e/
+          if-no-files-found: warn
