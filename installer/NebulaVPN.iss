@@ -1,5 +1,5 @@
 #define AppName "Nebula VPN"
-#define AppVersion "0.1.0"
+#define AppVersion "0.2.0"
 [Setup]
 AppId={{B1F4BD7A-63F0-45BB-8374-6DDFEBAB1F29}
 AppName={#AppName}

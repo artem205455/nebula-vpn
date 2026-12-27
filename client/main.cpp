@@ -3,7 +3,7 @@
 #include "backend.h"
 #include "profile.h"
 #include <QtWidgets>
-#include <QtNetwork>
+#include <QtCore>
 #include <QPainterPath>
 #include <QRawFont>
 #include <QFontDatabase>
@@ -100,11 +100,10 @@ protected:
 };
 class Window final:public QWidget{
     QJsonObject profile;
-    QNetworkAccessManager network;
     QLabel *status=nullptr,*rxLabel=nullptr,*txLabel=nullptr,*locationLabel=nullptr,*profileLabel=nullptr,*homeMessage=nullptr,*setupMessage=nullptr,*modeHint=nullptr;
     PowerButton *power=nullptr;
-    QPushButton *enrollBtn=nullptr;
-    QLineEdit *token=nullptr,*routes=nullptr,*locationEdit=nullptr;
+    QPushButton *importBtn=nullptr;
+    QLineEdit *routes=nullptr,*locationEdit=nullptr;
     QComboBox *mode=nullptr;
     QStackedWidget *pages=nullptr;
     QTimer timer;
@@ -117,43 +116,43 @@ class Window final:public QWidget{
     void showHome(){pages->setCurrentIndex(0);homeMessage->clear();}
     void showSettings(){pages->setCurrentIndex(1);setupMessage->clear();}
     void refreshProfile(){
-        const bool enrolled=Profile::validEnrollment(profile);
-        profileLabel->setText(enrolled?"Device registered · keys encrypted locally":"Device not registered");
+        const bool ready=Profile::valid(profile);
+        profileLabel->setText(ready?"Configuration saved · encrypted locally":"No configuration imported");
         const QString name=profile.value("locationLabel").toString().trimmed();
         locationLabel->setText(name.isEmpty()?"Germany":name);
     }
-    void enroll(){
+    void importFile(){
         if(preview||busy||serviceState()!=SERVICE_STOPPED)return;
-        if(!QRegularExpression("^[a-f0-9]{64}$").match(token->text()).hasMatch()){message("Enter the 64-character API token from your server.");return;}
-        if(!Profile::validKey(profile.value("privateKey").toString())||!Profile::validKey(profile.value("publicKey").toString()))profile=Profile::newIdentity();
-        if(!Profile::validKey(profile.value("publicKey").toString())||!Backend::saveProfile(profile)){message("Could not save protected device identity.");return;}
-        const QString displayLocation=locationEdit->text().trimmed();
-        QNetworkRequest request(QUrl("http://127.0.0.1:8787/v1/enroll"));
-        request.setHeader(QNetworkRequest::ContentTypeHeader,"application/json");
-        request.setRawHeader("Authorization","Bearer "+token->text().toUtf8());
-        request.setAttribute(QNetworkRequest::RedirectPolicyAttribute,QNetworkRequest::ManualRedirectPolicy);
-        request.setTransferTimeout(8000);busy=true;enrollBtn->setEnabled(false);message("Registering through the SSH tunnel…");
-        auto reply=network.post(request,QJsonDocument(QJsonObject{{"publicKey",profile.value("publicKey")}}).toJson(QJsonDocument::Compact));
-        token->clear();
-        connect(reply,&QNetworkReply::finished,this,[this,reply,displayLocation]{
-            busy=false;reply->deleteLater();
-            if(reply->error()!=QNetworkReply::NoError||reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()!=200){message("Registration failed. Check SSH forwarding and API token.");tick();return;}
-            if(reply->bytesAvailable()>4096){message("Invalid server response.");tick();return;}
-            auto data=QJsonDocument::fromJson(reply->readAll()).object();auto next=profile;
-            for(auto key:{"address","serverPublicKey","endpoint"})next.insert(key,data.value(key));
-            next.insert("locationLabel",displayLocation.isEmpty()?QString("Germany"):displayLocation);
-            if(!Profile::validEnrollment(next)||!Backend::saveProfile(next)){message("Invalid server profile or protected storage failure.");tick();return;}
-            profile=next;refreshProfile();showHome();message("Device ready. Press Connect.");tick();
-        });
+        const QString file=QFileDialog::getOpenFileName(this,"Import WireGuard configuration",QStandardPaths::writableLocation(QStandardPaths::DownloadLocation),"WireGuard configuration (*.conf);;All files (*)");
+        if(file.isEmpty())return;
+        QFile source(file);
+        if(!source.open(QIODevice::ReadOnly)||source.size()>16384){message("Cannot read configuration, or file is too large.");return;}
+        auto bytes=source.read(16385);source.close();
+        QString error;auto next=Profile::importConfig(bytes,&error);bytes.fill(0);
+        if(next.isEmpty()){message(error);return;}
+        const auto location=locationEdit->text().trimmed();
+        next.insert("locationLabel",location.isEmpty()?QString("Germany"):location);
+        if(serviceState()!=SERVICE_STOPPED||!Backend::saveProfile(next)){message("Tunnel must be stopped and protected storage must be available.");return;}
+        profile=next;
+        routes->setText(profile.value("routes").toString());
+        mode->setCurrentIndex(profile.value("full").toBool()?0:1);
+        refreshProfile();showHome();message("Configuration ready. Press Connect.");tick();
     }
     void toggle(){
         if(busy)return;
         const int st=serviceState();
         if(st==SERVICE_STOPPED){
-            if(!Profile::validEnrollment(profile)||preview){showSettings();message("Register this device before connecting.");return;}
+            if(!Profile::valid(profile)||preview){showSettings();message("Import a WireGuard configuration before connecting.");return;}
             if(auto e=Backend::stop();!e.isEmpty()){message(e);return;}
             QByteArray cfg=Profile::config(profile,mode->currentIndex()==0,routes->text());
             if(cfg.isEmpty()){showSettings();message("Invalid routes. Enter IPv4 CIDRs or choose Full tunnel.");return;}
+            auto next=profile;
+            next.insert("full",mode->currentIndex()==0);
+            next.insert("routes",routes->text());
+            const auto name=locationEdit->text().trimmed();
+            next.insert("locationLabel",name.isEmpty()?QString("Germany"):name);
+            if(!Backend::saveProfile(next)){cfg.fill(0);message("Unable to save protected profile.");return;}
+            profile=next;refreshProfile();
             const bool saved=Backend::writeConfig(cfg);cfg.fill(0);
             if(!saved){message("Unable to encrypt tunnel configuration.");return;}
             const auto e=Backend::start();if(!e.isEmpty()){message(e);return;}
@@ -169,7 +168,7 @@ class Window final:public QWidget{
         bool recent=false;
         power->setEnabled(!busy&&(running||stopped));power->setAccessibleName(running?"Disconnect VPN":"Connect VPN");
         power->setToolTip(running?"Disconnect":"Connect");
-        enrollBtn->setEnabled(!preview&&!busy&&stopped);token->setEnabled(!busy&&stopped);
+        importBtn->setEnabled(!preview&&!busy&&stopped);
         locationEdit->setEnabled(!busy&&stopped);mode->setEnabled(stopped&&!busy);routes->setEnabled(stopped&&!busy&&mode->currentIndex()==1);
         if(active&&!preview){
             const auto s=Backend::stats();const auto now=QDateTime::currentSecsSinceEpoch();
@@ -183,7 +182,7 @@ class Window final:public QWidget{
             }else{prior=false;rxLabel->setText("—");txLabel->setText("—");}
         }else{prior=false;rxLabel->setText("—");txLabel->setText("—");}
         power->setConnection(recent,running&&!recent);
-        status->setText(recent?"Connected":running?"Connecting…":stopped?"Disconnected":"Unavailable");
+        status->setText(recent?"Connected":running?(started&&QDateTime::currentSecsSinceEpoch()-started>25?"No handshake":"Connecting…"):stopped?"Disconnected":"Unavailable");
         status->setStyleSheet(recent?"color:#89e5cd":running?"color:#e8c58b":"color:#becbdd");
         if(started&&stopped&&QDateTime::currentSecsSinceEpoch()-started>4){message("Tunnel stopped unexpectedly. Check the Windows service log.");started=0;}
     }
@@ -221,7 +220,6 @@ public:
         )");
         setObjectName("window");
         if(!preview)profile=Backend::readProfile();
-        network.setProxy(QNetworkProxy::NoProxy);
         auto *root=new QVBoxLayout(this);root->setContentsMargins(0,0,0,0);root->setSpacing(0);
         pages=new QStackedWidget;root->addWidget(pages);
         auto *home=new Backdrop;auto *setup=new QWidget;
@@ -244,24 +242,24 @@ public:
         auto*sh=new QHBoxLayout;auto*back=new SettingsButton(true);sh->addWidget(back);sh->addWidget(label("Settings","heading"));sh->addStretch();s->addLayout(sh);
         s->addSpacing(5);
         auto*device=new QFrame;device->setObjectName("panel");auto*d=new QVBoxLayout(device);d->setContentsMargins(16,16,16,16);d->setSpacing(10);
-        d->addWidget(label("Device registration","status"));profileLabel=label("","muted");d->addWidget(profileLabel);
-        d->addWidget(label("Open the SSH port-forward from the README, then enter your API token. It is not saved.","muted"));
-        token=new QLineEdit;token->setEchoMode(QLineEdit::Password);token->setPlaceholderText("API token");token->setMaxLength(64);d->addWidget(token);
+        d->addWidget(label("VPN configuration","status"));profileLabel=label("","muted");d->addWidget(profileLabel);
+        d->addWidget(label("Import your WireGuard .conf once. Keys stay on this PC; no account or online registration.","muted"));
         locationEdit=new QLineEdit(profile.value("locationLabel").toString("Germany"));locationEdit->setMaxLength(32);locationEdit->setPlaceholderText("Location label");locationEdit->setAccessibleName("Location label");d->addWidget(locationEdit);
-        enrollBtn=new QPushButton("Register device");enrollBtn->setObjectName("action");d->addWidget(enrollBtn);s->addWidget(device);
+        importBtn=new QPushButton("Import .conf");importBtn->setObjectName("action");d->addWidget(importBtn);s->addWidget(device);
         auto*routing=new QFrame;routing->setObjectName("panel");auto*r=new QVBoxLayout(routing);r->setContentsMargins(16,16,16,16);r->setSpacing(10);
         r->addWidget(label("Traffic routing","status"));mode=new QComboBox;mode->addItems({"Full tunnel","Split tunnel (IPv4 CIDRs)"});r->addWidget(mode);
-        modeHint=label("Kill Switch is active while the tunnel service runs. IPv6 internet is blocked.","muted");r->addWidget(modeHint);
-        routes=new QLineEdit;routes->setPlaceholderText("IPv4 CIDRs");r->addWidget(routes);s->addWidget(routing);
+        modeHint=label("Full tunnel uses the WireGuard firewall while active. IPv6 internet is not supported.","muted");r->addWidget(modeHint);
+        routes=new QLineEdit;routes->setPlaceholderText("IPv4 CIDRs");routes->setText(profile.value("routes").toString());r->addWidget(routes);s->addWidget(routing);
         setupMessage=label("","message");s->addWidget(setupMessage);s->addStretch();
         connect(gear,&QPushButton::clicked,this,[this]{showSettings();});
         connect(back,&QPushButton::clicked,this,[this]{showHome();});
         connect(power,&QPushButton::clicked,this,[this]{toggle();});
-        connect(enrollBtn,&QPushButton::clicked,this,[this]{enroll();});
+        connect(importBtn,&QPushButton::clicked,this,[this]{importFile();});
         connect(mode,&QComboBox::currentIndexChanged,this,[this](int index){
-            modeHint->setText(index==0?"Kill Switch is active while the tunnel service runs. IPv6 internet is blocked.":"Only selected IPv4 networks use the VPN. Kill Switch is off; other traffic and DNS may go directly.");
+            modeHint->setText(index==0?"Full tunnel uses the WireGuard firewall while active. IPv6 internet is not supported.":"Only selected IPv4 networks use the VPN. Kill Switch is off; other traffic and DNS may go directly.");
             tick();
         });
+        if(Profile::valid(profile))mode->setCurrentIndex(profile.value("full").toBool()?0:1);
         connect(&timer,&QTimer::timeout,this,[this]{tick();});sampleTime.start();refreshProfile();tick();if(!preview)timer.start(1000);
     }
     bool screenshot(const QString &directory){

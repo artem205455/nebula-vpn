@@ -9,6 +9,7 @@
 #include <aclapi.h>
 #include <wireguard.h>
 #include "backend.h"
+#include "dpapi.h"
 #include <QDir>
 #include <QFile>
 #include <QSaveFile>
@@ -22,18 +23,6 @@ std::wstring wide(const QString &s){return s.toStdWString();}
 QString err(const QString &where){return where+" (Windows "+QString::number(GetLastError())+")";}
 struct Handle {SC_HANDLE h=nullptr;explicit Handle(SC_HANDLE v):h(v){}~Handle(){if(h)CloseServiceHandle(h);}operator SC_HANDLE()const{return h;}};
 QString path(const QString &name){return Backend::dataPath()+"/"+name;}
-bool encode(const QByteArray &bytes,const QString &label,const QString &file){
-    DATA_BLOB in{DWORD(bytes.size()),reinterpret_cast<BYTE*>(const_cast<char*>(bytes.constData()))},out{};
-    if(!CryptProtectData(&in,wide(label).c_str(),nullptr,nullptr,nullptr,CRYPTPROTECT_LOCAL_MACHINE|CRYPTPROTECT_UI_FORBIDDEN,&out))return false;
-    QSaveFile f(file);bool ok=f.open(QIODevice::WriteOnly)&&f.write(reinterpret_cast<char*>(out.pbData),out.cbData)==out.cbData&&f.commit();
-    SecureZeroMemory(out.pbData,out.cbData);LocalFree(out.pbData);return ok;
-}
-QByteArray decode(const QString &file){
-    QFile f(file);if(!f.open(QIODevice::ReadOnly)||f.size()>65536)return {};
-    QByteArray cipher=f.readAll();DATA_BLOB in{DWORD(cipher.size()),reinterpret_cast<BYTE*>(cipher.data())},out{};
-    if(!CryptUnprotectData(&in,nullptr,nullptr,nullptr,nullptr,CRYPTPROTECT_UI_FORBIDDEN,&out))return {};
-    QByteArray data(reinterpret_cast<char*>(out.pbData),out.cbData);SecureZeroMemory(out.pbData,out.cbData);LocalFree(out.pbData);return data;
-}
 HMODULE loadDll(const wchar_t *name){
     const auto f=QDir::toNativeSeparators(QCoreApplication::applicationDirPath()+"/"+QString::fromWCharArray(name));
     return LoadLibraryExW(wide(f).c_str(),nullptr,LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR|LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -68,9 +57,9 @@ QString Backend::initialize(){
     }
     return {};
 }
-QJsonObject Backend::readProfile(){auto b=decode(path("profile.dpapi"));auto p=QJsonDocument::fromJson(b).object();b.fill(0);return p;}
-bool Backend::saveProfile(const QJsonObject &p){auto b=QJsonDocument(p).toJson(QJsonDocument::Compact);bool ok=encode(b,"NebulaProfile",path("profile.dpapi"));b.fill(0);return ok;}
-bool Backend::writeConfig(const QByteArray &b){return !b.isEmpty()&&encode(b,"Nebula",path("Nebula.conf.dpapi"));}
+QJsonObject Backend::readProfile(){auto b=ProtectedStorage::decode(path("profile.dpapi"));auto p=QJsonDocument::fromJson(b).object();b.fill(0);return p;}
+bool Backend::saveProfile(const QJsonObject &p){auto b=QJsonDocument(p).toJson(QJsonDocument::Compact);bool ok=ProtectedStorage::encode(b,"NebulaProfile",path("profile.dpapi"));b.fill(0);return ok;}
+bool Backend::writeConfig(const QByteArray &b){return !b.isEmpty()&&ProtectedStorage::encode(b,"Nebula",path("Nebula.conf.dpapi"));}
 int Backend::state(){
     Handle scm(OpenSCManagerW(nullptr,nullptr,SC_MANAGER_CONNECT));if(!scm.h)return -1;
     Handle s(OpenServiceW(scm,svc,SERVICE_QUERY_STATUS));if(!s.h)return GetLastError()==ERROR_SERVICE_DOES_NOT_EXIST?SERVICE_STOPPED:-1;
