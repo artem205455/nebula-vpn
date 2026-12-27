@@ -28,16 +28,12 @@ foreach ($package in @("go.zip","llvm-mingw-ucrt.zip")) {
  & curl.exe --fail --location --retry 5 --retry-delay 3 --retry-all-errors $match.Groups[1].Value --output $archive
  if ($LASTEXITCODE) { throw "Toolchain download failed: $package" }
  if ((Get-FileHash $archive -Algorithm SHA256).Hash -ne $match.Groups[2].Value) { throw "Toolchain digest mismatch: $package" }
- if ($package -eq "go.zip") {
-  & tar.exe -xf $archive -C $deps
- } else {
-  & tar.exe -xf $archive -C $deps --strip-components 1
- }
+ & tar.exe -xf $archive -C $deps --strip-components 1
  if ($LASTEXITCODE) { throw "Toolchain extraction failed: $package" }
 }
-if (!(Test-Path "$deps/go/bin/go.exe") -or !(Test-Path "$deps/bin/x86_64-w64-mingw32-gcc.exe")) { throw "Unexpected toolchain layout" }
+if (!(Test-Path "$deps/bin/go.exe") -or !(Test-Path "$deps/src/runtime") -or !(Test-Path "$deps/bin/x86_64-w64-mingw32-gcc.exe")) { throw "Unexpected toolchain layout" }
 New-Item -ItemType File -Force "$deps/prepared" | Out-Null
-# Keep upstream compilation and overlay flags; build only amd64.
+# Keep upstream compilation flags; build only amd64.
 $embedBuild = "$src/embeddable-dll-service/build.bat"
 $embedText = Get-Content $embedBuild -Raw
 $embedText = $embedText -replace '(?im)^\s*call :build_plat (x86|arm64)\s+[^\r\n]*\r?\n',''
